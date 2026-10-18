@@ -1,0 +1,45 @@
+products:
+  - keywords: ["luces", "exploradoras", "faros", "faro"]
+    nombre: "Luces exploradoras de 5 funciones"
+    precio_usd: 20
+    precio_bcv_usd: 25
+    mensajes:
+      - |-
+        ¡Hola! El producto está disponible.
+        
+        ❗ Precio: ${precio_usd} efectivo // ${precio_bcv_usd} en bolívares (tasa BCV).
+        📦 Entregas: En Caracas las hago yo mismo, no cobro delivery.
+      - |-
+        La caja ya incluye el switch. Las pruebas frente a usted al momento de entregárselas.
+      - |-
+        Si deseas, me facilitas tu número y pautamos una entrega. Quedo atento a cualquier duda o consulta.
+
+  - keywords: ["dashcam", "cámara", "camara", "lentes", "seguridad"]
+    nombre: "Dashcam 360 (Cámara para carro)"
+    precio_usd: 50
+    precio_bcv_usd: 60
+    mensajes:
+      - |-
+        ¡Hola! El producto está disponible.
+        
+        ❗ Precio: ${precio_usd} efectivo // ${precio_bcv_usd} en bolívares (tasa BCV).
+        📦 Entregas: En Caracas las hago yo mismo, no cobro delivery.
+      - |-
+        Si deseas, me facilitas tu número y pautamos una entrega por WhatsApp. 
+      - |-
+        Cualquier pregunta estoy atento. ¡Saludos!
+
+  - keywords: ["carplay", "pantalla", "gps"]
+    nombre: "Pantalla CarPlay para Moto 5''"
+    precio_usd: 50
+    precio_bcv_usd: 60
+    mensajes:
+      - |-
+        ¡Hola! El producto está disponible.
+        
+        📦 Incluye: Pantalla, cable de alimentación, soporte de manubrio completo (diseño anti-robo), manual y caja original.
+        🛵 Entregas: En Caracas las hago yo mismo, no cobro delivery.
+      - |-
+        ❗ Precio: ${precio_usd} efectivo // ${precio_bcv_usd} en bolívares (tasa BCV).
+      - |-
+        Cualquier duda o consulta adicional quedo atento. Si estás interesado, me compartes tu número y podemos pautar una entrega.

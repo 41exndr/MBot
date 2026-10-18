@@ -1,0 +1,6 @@
+venv/
+.vscode/
+__pycache__/
+geckodriver.exe
+data/replied_state.json
+*.pyc
