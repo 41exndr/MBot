@@ -6,7 +6,10 @@
 <div class="page-head">
   <div>
     <h1>{{ 'Editar producto' if product_id else 'Nuevo producto' }}</h1>
-    <p class="muted">Lo que guardes aquí se usa para reconocer el chat y proponer la respuesta.</p>
+    <p class="muted">
+      Lo que guardes aquí se usa para reconocer el chat, enviar el mensaje inicial y sugerir
+      respuestas manuales.
+    </p>
   </div>
   <a class="btn btn-ghost" href="{{ url_for('products_list') }}">← Volver a productos</a>
 </div>
@@ -48,7 +51,11 @@
           <option value="{{ value }}" {{ 'selected' if form.status == value else '' }}>{{ label }}</option>
         {% endfor %}
       </select>
-      <div class="hint">Si lo marcas como vendido, se sugiere el “Mensaje si está vendido”.</div>
+      <div class="hint">
+        El envío automático del mensaje inicial solo ocurre si el producto está
+        <strong>Disponible</strong>. Si está vendido, se sugiere el “Mensaje si está vendido”
+        en la bandeja.
+      </div>
     </div>
 
     <div class="field wide">
@@ -57,12 +64,16 @@
              placeholder="Ej.: luces, exploradoras, faros, 5 en 1">
       <div class="hint">
         Sepáralas con comas. MBot las busca en el título de la publicación del chat.
-        Si dos productos comparten palabras, gana el que tenga más coincidencias.
+        Si dos productos comparten palabras, gana el que tenga más coincidencias. Si tienes
+        variantes como <strong>4 en 1</strong> y <strong>5 en 1</strong>, crea un producto
+        separado para cada una y escribe el número en el título o en las palabras clave:
+        MBot no envía automáticamente cuando los números de la publicación y del producto
+        no coinciden.
       </div>
     </div>
 
     <div class="field wide">
-      <label for="preferred_message">Mensaje preferido</label>
+      <label for="preferred_message">Mensaje inicial</label>
       <div class="variable-buttons" aria-label="Insertar variable">
         <button type="button" class="chip-button" data-variable="{titulo}">{titulo}</button>
         <button type="button" class="chip-button" data-variable="{precio_usd}">{precio_usd}</button>
@@ -72,8 +83,23 @@
       <textarea id="preferred_message" name="preferred_message" rows="7"
                 placeholder="¡Hola {nombre}! Sí, {titulo} está disponible. Precio: ${precio_usd}.">{{ form.preferred_message }}</textarea>
       <div class="hint">
-        Se envía tal cual, pero reemplazando las variables por el producto y el nombre del comprador.
-        Si lo dejas vacío, MBot usará un saludo básico.
+        Es el mensaje que MBot envía a un chat nuevo cuando la casilla de envío automático está
+        activada. Las variables se reemplazan por el producto y el nombre del comprador.
+        Si lo dejas vacío, no se enviará automáticamente.
+      </div>
+    </div>
+
+    <div class="field wide">
+      <label class="switch-row" for="auto_initial_enabled">
+        <input id="auto_initial_enabled" name="auto_initial_enabled" type="checkbox" value="1"
+               {{ 'checked' if form.auto_initial_enabled else '' }}>
+        <span>Enviar el mensaje inicial automáticamente a chats nuevos</span>
+      </label>
+      <div class="hint">
+        Primero se envían las imágenes o videos del producto; unos 10 segundos después se envía
+        el mensaje inicial. Si lo desactivas, los chats nuevos llegarán a la bandeja para que
+        los atiendas manualmente. El botón <strong>Usar mensaje inicial</strong> de la bandeja
+        permite usar este texto en una respuesta manual.
       </div>
     </div>
 
@@ -88,8 +114,9 @@
       <label for="media">Imágenes y videos</label>
       <input id="media" name="media" type="file" accept="image/*,video/*" multiple>
       <div class="hint">
-        Puedes adjuntar varios. Se guardan solo en este PC. Messenger suele aceptar adjuntos de hasta ~25 MB;
-        si tienes un video más pesado, conviene comprimirlo antes.
+        Puedes adjuntar varios. Se guardan solo en este PC. Con el envío automático activado,
+        estos archivos se mandan antes del mensaje inicial. Messenger suele aceptar adjuntos de
+        hasta ~25 MB; si tienes un video más pesado, conviene comprimirlo antes.
       </div>
       <div id="file-summary" class="file-summary"></div>
     </div>

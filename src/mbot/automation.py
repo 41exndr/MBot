@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,9 @@ from . import config
 
 log = logging.getLogger(__name__)
 
-_MESSAGE_SENT_RE = re.compile(r"^(?:Enter,\s*)?Message sent .*? by (.+?): ([\s\S]*)$")
+_MESSAGE_SENT_RE = re.compile(
+    r"^(?:Enter,\s*)?Message sent .*? by ([^:]*?): ([\s\S]*)$"
+)
 _SYSTEM_MESSAGE_PHRASES = (
     "started this chat",
     "if you plan to meetup in person",
@@ -47,6 +50,8 @@ _SYSTEM_MESSAGE_PHRASES = (
     "let people know if you've sold your item",
     "let people know if you've sold this item",
     "your item is now marked as sold",
+    "is waiting for your response",
+    "is waiting for you",
     "inició este chat",
     "inicio este chat",
     "si planeas reunirte en persona",
@@ -55,6 +60,10 @@ _SYSTEM_MESSAGE_PHRASES = (
     "ahora puedes calificar",
     "las personas pueden calificarse",
     "avísale a las personas si vendiste",
+    "está esperando tu respuesta",
+    "esta esperando tu respuesta",
+    "te está esperando",
+    "te esta esperando",
 )
 _TYPE_SEND_BUTTON_LABELS = {
     "press enter to send",
@@ -65,6 +74,26 @@ _TYPE_SEND_BUTTON_LABELS = {
     "intro para enviar",
 }
 _HAS_TITLE_SPLIT_RE = re.compile(r"\s+[·•]\s+")
+_AGE_ARIA_RE = re.compile(
+    r"(?:about\s+)?(\d+|an?|one)\s+(second|minute|hour|day|week|month|year)s?\s+ago",
+    re.IGNORECASE,
+)
+_AGE_SHORT_RE = re.compile(r"(\d+)\s*(mo|min|m|h|d|w)\b", re.IGNORECASE)
+_AGE_UNITS = {
+    "second": 1,
+    "minute": 60,
+    "hour": 3600,
+    "day": 86400,
+    "week": 7 * 86400,
+    "month": 30 * 86400,
+    "year": 365 * 86400,
+    "mo": 30 * 86400,
+    "min": 60,
+    "m": 60,
+    "h": 3600,
+    "d": 86400,
+    "w": 7 * 86400,
+}
 
 
 class AutomationError(RuntimeError):
@@ -93,6 +122,14 @@ class SendError(AutomationError):
         self.partial = partial
 
 
+class ThreadChanged(AutomationError):
+    """La conversación cambió mientras se preparaba un envío."""
+
+    def __init__(self, message: str, snapshot: Any = None) -> None:
+        super().__init__(message)
+        self.snapshot = snapshot
+
+
 @dataclass
 class ThreadSnapshot:
     href: str
@@ -103,6 +140,9 @@ class ThreadSnapshot:
     last_message: dict[str, Any] | None
     last_incoming: dict[str, Any] | None
     fingerprint: str | None
+    started_chat_seen: bool = False
+    raw_message_count: int = 0
+    senders_confident: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -277,12 +317,15 @@ return (() => {
     const rowText = (row.innerText || '').replace(/\u202f/g, ' ').trim();
     const lines = rowText.split('\n').map(x => x.trim()).filter(Boolean);
     const title = lines.length ? lines[0] : '';
+    const abbr = row.querySelector('abbr');
     out.push({
       href: href,
       url: a.href,
       title: title,
       text: rowText.slice(0, 600),
       unread: /unread message|no leído|no leido|mensaje no leído/i.test(rowText),
+      time_text: abbr ? (abbr.innerText || '').trim() : '',
+      time_aria: abbr ? (abbr.getAttribute('aria-label') || '') : '',
     });
   }
   return JSON.stringify(out);
@@ -696,6 +739,8 @@ class MessengerAutomation:
 
         La lista de chats de Messenger es virtualizada: para encontrar todos los
         no leídos hay que desplazarla y esperar a que carguen más filas.
+        Solo se revisan conversaciones con actividad de los últimos
+        ``config.SCAN_MAX_AGE_DAYS`` días; al llegar a una más antigua se detiene.
         """
         driver = self.ensure_messages_app()
         # La vista de carpeta puede tardar en pintar la primera fila.
@@ -706,10 +751,15 @@ class MessengerAutomation:
         driver.execute_script(_JS_SCROLL_SIDEBAR_TOP)
         time.sleep(1.0)
         found: dict[str, dict[str, Any]] = {}
+        cutoff_reached = False
 
-        def collect() -> None:
+        def collect() -> bool:
+            nonlocal cutoff_reached
             raw = json.loads(driver.execute_script(_JS_LIST_THREADS))
             for item in raw:
+                if self._outside_scan_window(item):
+                    cutoff_reached = True
+                    break
                 if not item.get("unread"):
                     continue
                 title = (item.get("title") or "").strip()
@@ -717,8 +767,11 @@ class MessengerAutomation:
                 if not href or not title or _is_system_title(title):
                     continue
                 found.setdefault(href, item)
+            return cutoff_reached
 
-        collect()
+        if collect():
+            driver.execute_script(_JS_SCROLL_SIDEBAR_TOP)
+            return list(found.values())
         last_total = -1
         for _ in range(max_steps):
             self._check_blockers(driver)
@@ -727,11 +780,13 @@ class MessengerAutomation:
             if not info:
                 break
             time.sleep(1.1)
-            collect()
+            if collect():
+                break
             if info.get("atBottom"):
                 # A veces Messenger añade más filas después de llegar al final.
                 time.sleep(1.2)
-                collect()
+                if collect():
+                    break
                 raw_again = driver.execute_script(_JS_SCROLL_SIDEBAR_STEP)
                 again = json.loads(raw_again) if raw_again else None
                 if not again:
@@ -746,6 +801,11 @@ class MessengerAutomation:
                 "La búsqueda de no leídos alcanzó el máximo de %s desplazamientos; "
                 "puede haber chats más antiguos sin revisar.",
                 max_steps,
+            )
+        if cutoff_reached:
+            log.info(
+                "Búsqueda detenida al alcanzar conversaciones de más de %s días.",
+                config.SCAN_MAX_AGE_DAYS,
             )
         driver.execute_script(_JS_SCROLL_SIDEBAR_TOP)
         return list(found.values())
@@ -767,6 +827,8 @@ class MessengerAutomation:
             time.sleep(0.3)
         result: list[dict[str, Any]] = []
         for item in raw:
+            if self._outside_scan_window(item):
+                break
             if not item.get("unread"):
                 continue
             title = (item.get("title") or "").strip()
@@ -775,15 +837,46 @@ class MessengerAutomation:
             result.append(item)
         return result
 
+    def _outside_scan_window(self, item: dict[str, Any]) -> bool:
+        age = parse_age_seconds(item.get("time_text"), item.get("time_aria"))
+        if age is None:
+            # Si Messenger cambia el formato de fecha, detenerse es preferible
+            # a seguir recorriendo la carpeta hasta chats de hace meses.
+            log.info(
+                "No se pudo interpretar la antigüedad de %s (%s / %s); se detiene el recorrido.",
+                item.get("title") or item.get("href"),
+                item.get("time_text"),
+                item.get("time_aria"),
+            )
+            return True
+        return age > config.SCAN_MAX_AGE_DAYS * 86400
+
     def read_thread(self, href: str, url: str) -> ThreadSnapshot:
         driver = self.connect()
         driver.get(url)
         self.inbox_ready = False
         self._check_blockers(driver)
         self._wait_for_thread(driver)
-        snapshot = self._extract_thread(driver, href=href)
+        snapshot = None
+        for attempt in range(4):
+            snapshot = self._extract_thread(driver, href=href)
+            if snapshot.raw_message_count > 0 and snapshot.senders_confident:
+                self.inbox_ready = False
+                return snapshot
+            if attempt < 3:
+                log.info(
+                    "Lectura incompleta de %s (labels=%s, remitentes_ok=%s); reintentando.",
+                    href,
+                    snapshot.raw_message_count,
+                    snapshot.senders_confident,
+                )
+                time.sleep(0.8)
+                self._wait_for_thread(driver)
         self.inbox_ready = False
-        return snapshot
+        raise ThreadLoadError(
+            "No se pudo leer la conversación de forma consistente. "
+            "Messenger pudo marcarla como leída; revísala manualmente."
+        )
 
     def _wait_for_thread(
         self, driver: webdriver.Firefox, timeout: float = 35.0
@@ -824,15 +917,29 @@ class MessengerAutomation:
             title = re.sub(r"^(Write to |Escribe a )", "", composer_aria).strip()
         contact_name, listing_title = _split_title(title)
         messages: list[dict[str, Any]] = []
-        for label in data.get("messageLabels") or []:
+        started_chat_seen = False
+        raw_labels = data.get("messageLabels") or []
+        contact_identity = _identity(contact_name)
+        senders_confident = True
+        for label in raw_labels:
             match = _MESSAGE_SENT_RE.match(label)
             if not match:
                 continue
-            sender = match.group(1).strip()
+            raw_sender = match.group(1).strip()
             text = match.group(2).strip()
+            outgoing_sender = raw_sender.casefold() in {"you", "tú"}
+            sender = raw_sender or contact_name or "Comprador"
+            if (
+                contact_identity
+                and not outgoing_sender
+                and _identity(sender) != contact_identity
+            ):
+                senders_confident = False
             if _is_system_message(text):
+                if _is_started_chat_message(text):
+                    started_chat_seen = True
                 continue
-            outgoing = sender.casefold() in {"you", "tú"}
+            outgoing = outgoing_sender
             messages.append(
                 {
                     "sender": sender,
@@ -857,6 +964,9 @@ class MessengerAutomation:
             last_message=last_message,
             last_incoming=last_incoming,
             fingerprint=fingerprint,
+            started_chat_seen=started_chat_seen,
+            raw_message_count=len(raw_labels),
+            senders_confident=senders_confident,
         )
 
     # ------------------------------------------------------------------
@@ -873,6 +983,9 @@ class MessengerAutomation:
         expected_contact: str = "",
         expected_listing: str = "",
         expected_thread_id: str = "",
+        media_to_text_delay: float = 0.0,
+        media_first: bool = True,
+        require_last_outgoing: bool = False,
     ) -> None:
         text = (text or "").strip()
         if not text and not media_paths:
@@ -904,15 +1017,43 @@ class MessengerAutomation:
             raise SendError(
                 "El producto de la conversación cambió. No se envió nada; revisa el borrador."
             )
+        if require_last_outgoing and (
+            snapshot.raw_message_count <= 0 or not snapshot.senders_confident
+        ):
+            raise SendError(
+                "No se pudo verificar el estado del chat. No se envió el recordatorio.",
+                partial=False,
+            )
+        if require_last_outgoing and (
+            snapshot.last_message is None or not snapshot.last_message.get("outgoing")
+        ):
+            raise ThreadChanged(
+                "El comprador respondió mientras se preparaba el mensaje. "
+                "No se envió el recordatorio.",
+                snapshot,
+            )
 
         sent_anything = False
+        media_sent_at: float | None = None
         try:
-            if text:
-                self._send_text(driver, text)
-                sent_anything = True
-            if media_paths:
-                self._send_media(driver, media_paths)
-                sent_anything = True
+            if media_first:
+                if media_paths:
+                    self._send_media(driver, media_paths)
+                    sent_anything = True
+                    media_sent_at = time.time()
+                if text:
+                    not_before = None
+                    if media_sent_at is not None and media_to_text_delay > 0:
+                        not_before = media_sent_at + media_to_text_delay
+                    self._send_text(driver, text, send_not_before=not_before)
+                    sent_anything = True
+            else:
+                if text:
+                    self._send_text(driver, text)
+                    sent_anything = True
+                if media_paths:
+                    self._send_media(driver, media_paths)
+                    sent_anything = True
         except SendError as exc:
             exc.partial = exc.partial or sent_anything
             raise
@@ -923,7 +1064,13 @@ class MessengerAutomation:
         finally:
             self.inbox_ready = False
 
-    def _send_text(self, driver: webdriver.Firefox, text: str) -> None:
+    def _send_text(
+        self,
+        driver: webdriver.Firefox,
+        text: str,
+        *,
+        send_not_before: float | None = None,
+    ) -> None:
         composer = self._get_composer(driver)
         self._clear_composer(composer)
         composer = self._get_composer(driver)
@@ -933,7 +1080,7 @@ class MessengerAutomation:
         for char in text:
             try:
                 self._type_char(driver, composer, char)
-                time.sleep(0.012)
+                time.sleep(0.006)
             except (StaleElementReferenceException, WebDriverException):
                 # Messenger re-renderiza el compositor; lo recuperamos y seguimos.
                 composer = self._get_composer(driver)
@@ -953,6 +1100,10 @@ class MessengerAutomation:
             raise SendError(
                 "El texto escrito no coincide con el borrador. No se envió nada; revisa el compositor."
             )
+        if send_not_before is not None:
+            remaining = send_not_before - time.time()
+            if remaining > 0:
+                time.sleep(remaining)
         clicked = self._click_send_button(driver)
         if not clicked:
             composer.send_keys(Keys.ENTER)
@@ -1138,9 +1289,50 @@ def _norm_space(value: str) -> str:
     return re.sub(r"\s+", " ", (value or "").replace("\u202f", " ")).strip()
 
 
+def _identity(value: str) -> str:
+    text = unicodedata.normalize("NFKD", value or "")
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+    return _norm_space(text).casefold()
+
+
 def _is_system_message(text: str) -> bool:
     normalized = _norm_space(text).lower()
     return any(phrase in normalized for phrase in _SYSTEM_MESSAGE_PHRASES)
+
+
+def _is_started_chat_message(text: str) -> bool:
+    normalized = _norm_space(text).lower()
+    return any(
+        phrase in normalized
+        for phrase in ("started this chat", "inició este chat", "inicio este chat")
+    )
+
+
+def parse_age_seconds(time_text: str | None, time_aria: str | None) -> float | None:
+    """Convierte las etiquetas relativas de Messenger (1h, 2 días, a day ago…)."""
+    for raw in (time_aria, time_text):
+        text = _norm_space(raw or "").lower()
+        if not text:
+            continue
+        if any(word in text for word in ("just now", "ahora mismo", "active now")):
+            return 0.0
+        if text in {"now", "hoy", "today"}:
+            return 0.0
+        if text in {"yesterday", "ayer"}:
+            return 86400.0
+        if "last week" in text or "la semana pasada" in text:
+            return 7 * 86400.0
+        if "last month" in text or "el mes pasado" in text:
+            return 30 * 86400.0
+        match = _AGE_ARIA_RE.search(text)
+        if match:
+            token = match.group(1).lower()
+            count = 1 if token in {"a", "an", "one"} else int(token)
+            return float(count * _AGE_UNITS[match.group(2).lower()])
+        match = _AGE_SHORT_RE.search(text)
+        if match:
+            return float(int(match.group(1)) * _AGE_UNITS[match.group(2).lower()])
+    return None
 
 
 def _pick_title(headings: list[str]) -> str:

@@ -20,6 +20,7 @@
       <nav class="nav" aria-label="Principal">
         <a class="nav-link {{ 'active' if active == 'inbox' else '' }}" href="{{ url_for('inbox') }}">Bandeja</a>
         <a class="nav-link {{ 'active' if active == 'products' else '' }}" href="{{ url_for('products_list') }}">Productos</a>
+        <a class="nav-link {{ 'active' if active == 'reminders' else '' }}" href="{{ url_for('reminders') }}">Recordatorios</a>
       </nav>
       <span class="local-pill" title="Todo funciona en tu PC. Sin IA, sin cuotas y sin servidores externos.">
         Local · sin cuotas
@@ -40,7 +41,8 @@
     </main>
 
     <footer class="footer">
-      MBot {{ app_version }} · Usa tu Firefox con sesión iniciada. Nunca envía nada sin que lo apruebes.
+      MBot {{ app_version }} · Usa tu Firefox con sesión iniciada. El mensaje inicial y los recordatorios
+      se envían según la configuración de tus productos.
     </footer>
   </div>
   {% block scripts %}{% endblock %}

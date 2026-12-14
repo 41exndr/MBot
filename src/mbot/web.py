@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from flask import (
 )
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from . import config, db
+from . import config, db, phones
 
 PRODUCT_STATUS_LABELS = {
     "available": "Disponible",
@@ -35,12 +36,13 @@ def create_app(worker=None) -> Flask:
     app.json.ensure_ascii = False
     app.extensions["mbot_worker"] = worker
     app.jinja_env.filters["money"] = _num_text
+    app.jinja_env.filters["friendly_time"] = _friendly_time
 
     @app.context_processor
     def inject_globals() -> dict[str, Any]:
         return {
             "product_status_labels": PRODUCT_STATUS_LABELS,
-            "app_version": "2.0",
+            "app_version": "2.1",
         }
 
     # ------------------------------------------------------------------
@@ -146,6 +148,12 @@ def create_app(worker=None) -> Flask:
             "preferred_message": (request.form.get("preferred_message") or "").strip(),
             "sold_message": (request.form.get("sold_message") or "").strip(),
             "status": status,
+            "auto_initial_enabled": request.form.get("auto_initial_enabled") in {
+                "1",
+                "on",
+                "true",
+                "yes",
+            },
         }
         return form_data, errors
 
@@ -157,7 +165,8 @@ def create_app(worker=None) -> Flask:
                 "last_error": None,
                 "last_scan_at": None,
                 "last_send_at": None,
-                "paused": False,
+                "active": False,
+                "scanning": False,
             }
         return worker.get_status()
 
@@ -233,6 +242,7 @@ def create_app(worker=None) -> Flask:
                     preferred_message=form_data["preferred_message"],
                     sold_message=form_data["sold_message"],
                     status=form_data["status"],
+                    auto_initial_enabled=form_data["auto_initial_enabled"],
                 )
                 if not okay:
                     abort(404)
@@ -246,6 +256,7 @@ def create_app(worker=None) -> Flask:
                     preferred_message=form_data["preferred_message"],
                     sold_message=form_data["sold_message"],
                     status=form_data["status"],
+                    auto_initial_enabled=form_data["auto_initial_enabled"],
                 )
                 product_name = form_data["title"]
 
@@ -279,6 +290,7 @@ def create_app(worker=None) -> Flask:
                 "preferred_message": existing.get("preferred_message") or "",
                 "sold_message": existing.get("sold_message") or "",
                 "status": existing.get("status") or "available",
+                "auto_initial_enabled": bool(existing.get("auto_initial_enabled")),
             }
             media = existing.get("media") or []
         else:
@@ -290,6 +302,7 @@ def create_app(worker=None) -> Flask:
                 "preferred_message": "",
                 "sold_message": "",
                 "status": "available",
+                "auto_initial_enabled": True,
             }
             media = []
         return render_product_form(
@@ -313,6 +326,45 @@ def create_app(worker=None) -> Flask:
             (config.MEDIA_DIR / filename).unlink(missing_ok=True)
         flash("Producto eliminado.", "success")
         return redirect(url_for("products_list"))
+
+    @app.get("/reminders")
+    def reminders():
+        leads = db.list_reminder_leads()
+        groups = {
+            "awaiting_reply": [],
+            "reminder_sent": [],
+            "discarded": [],
+        }
+        for lead in leads:
+            groups.setdefault(lead.get("lead_status") or "", []).append(lead)
+        reminder_message = (
+            db.get_meta("reminder_message", config.DEFAULT_REMINDER_MESSAGE) or ""
+        )
+        phone_request_reply = (
+            db.get_meta("phone_request_reply", config.DEFAULT_PHONE_REQUEST_REPLY) or ""
+        )
+        return render_template(
+            "reminders.html",
+            active="reminders",
+            groups=groups,
+            reminder_message=reminder_message,
+            phone_request_reply=phone_request_reply,
+            worker=worker_status(),
+        )
+
+    @app.post("/reminders/messages")
+    def reminders_save_messages():
+        reminder_message = (request.form.get("reminder_message") or "").strip()
+        phone_request_reply = (
+            request.form.get("phone_request_reply") or ""
+        ).strip()
+        if not reminder_message:
+            flash("El mensaje de recordatorio no puede quedar vacío.", "error")
+        else:
+            db.set_meta("reminder_message", reminder_message)
+            db.set_meta("phone_request_reply", phone_request_reply)
+            flash("Mensajes guardados.", "success")
+        return redirect(url_for("reminders"))
 
     @app.get("/media/<path:filename>")
     def media_file(filename: str):
@@ -341,6 +393,16 @@ def create_app(worker=None) -> Flask:
 
     @app.post("/api/drafts/<int:draft_id>/send")
     def api_send(draft_id: int):
+        if worker is None:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "El worker está desactivado: no se pueden enviar mensajes.",
+                    }
+                ),
+                503,
+            )
         draft = db.get_draft(draft_id)
         if not draft:
             return jsonify({"ok": False, "error": "El borrador no existe."}), 404
@@ -403,9 +465,9 @@ def create_app(worker=None) -> Flask:
                 ),
                 409,
             )
-        if worker is not None:
-            worker.notify()
-        return jsonify({"ok": True})
+        worker.activate(scan=False)
+        worker.notify()
+        return jsonify({"ok": True, "status": worker.get_status()})
 
     @app.post("/api/drafts/<int:draft_id>/ignore")
     def api_ignore(draft_id: int):
@@ -421,15 +483,27 @@ def create_app(worker=None) -> Flask:
             )
         return jsonify({"ok": True})
 
-    @app.post("/api/worker/pause")
-    def api_pause():
+    @app.post("/api/worker/scan")
+    def api_worker_scan():
         if worker is None:
             return jsonify({"ok": False, "error": "Worker desactivado."}), 503
         payload = request.get_json(silent=True) or {}
-        if isinstance(payload.get("paused"), bool):
-            worker.set_paused(payload["paused"])
-        else:
-            worker.toggle_paused()
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            return jsonify({"ok": False, "error": "Falta el campo enabled."}), 400
+        worker.set_scan_enabled(enabled)
+        return jsonify({"ok": True, "status": worker.get_status()})
+
+    @app.post("/api/worker/pause")
+    def api_pause():
+        """Alias heredado del botón anterior; ahora pausa/reanuda el escaneo."""
+        if worker is None:
+            return jsonify({"ok": False, "error": "Worker desactivado."}), 503
+        payload = request.get_json(silent=True) or {}
+        paused = payload.get("paused")
+        if not isinstance(paused, bool):
+            paused = bool(worker.get_status().get("scanning"))
+        worker.set_scan_enabled(not paused)
         return jsonify({"ok": True, "status": worker.get_status()})
 
     # ------------------------------------------------------------------
@@ -466,6 +540,16 @@ def _num_text(value: Any) -> str:
     return f"{number:.2f}".rstrip("0").rstrip(".")
 
 
+def _friendly_time(value: Any) -> str:
+    if not value:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return str(value)
+    return parsed.strftime("%d/%m/%Y %H:%M")
+
+
 def _int_list(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
@@ -494,6 +578,10 @@ def _draft_json(draft: dict[str, Any]) -> dict[str, Any]:
         result["media_ids"] = []
     result.pop("messages_json", None)
     result.pop("media_ids_json", None)
+    phone = phones.normalize_phone(result.get("phone")) or ""
+    result["phone"] = phone
+    result["phone_display"] = phones.display_phone(phone)
+    result["whatsapp_url"] = phones.whatsapp_url(phone)
     result["status_label"] = {
         "pending": "Pendiente",
         "queued": "En cola",

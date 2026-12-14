@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block title %}Recordatorios · MBot{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Recordatorios</h1>
+    <p class="muted">
+      Si después de tu último mensaje el comprador no responde, MBot le envía el recordatorio
+      entre 2 y 3 días después. Si tampoco responde en los días siguientes al recordatorio,
+      el lead se descarta automáticamente.
+    </p>
+    <p class="muted small">
+      Los chats en los que el comprador compartió su WhatsApp no reciben recordatorios
+      automáticos. Si el bot no está escaneando, los envíos esperan a que pulses
+      <strong>Escanear</strong> en la Bandeja.
+    </p>
+  </div>
+  <a class="btn btn-secondary" href="{{ url_for('reminders') }}">Actualizar</a>
+</div>
+
+{% if not worker.active or not worker.scanning %}
+  <div class="info-banner">
+    El bot no está escaneando en este momento. Los recordatorios se enviarán cuando actives el
+    escaneo.
+    <a href="{{ url_for('inbox') }}">Ir a la Bandeja</a>
+  </div>
+{% endif %}
+
+<section class="form-card reminder-settings">
+  <h2>Mensajes de seguimiento</h2>
+  <form method="post" action="{{ url_for('reminders_save_messages') }}">
+    <div class="field">
+      <label for="reminder_message">Mensaje de recordatorio</label>
+      <textarea id="reminder_message" name="reminder_message" rows="3" required>{{ reminder_message }}</textarea>
+      <div class="hint">
+        Se envía cuando el comprador no responde después de tu último mensaje. Puedes usar
+        <code>{nombre}</code> y <code>{titulo}</code>.
+      </div>
+    </div>
+    <div class="field">
+      <label for="phone_request_reply">Respuesta sugerida si el comprador pide tu número</label>
+      <textarea id="phone_request_reply" name="phone_request_reply" rows="2">{{ phone_request_reply }}</textarea>
+      <div class="hint">
+        Se precarga en un borrador cuando el comprador escribe cosas como “número de teléfono”,
+        pero no incluye un número. Puedes cambiarla por tu propio número o dejarla vacía.
+      </div>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">Guardar mensajes</button>
+    </div>
+  </form>
+</section>
+
+<section class="reminder-group">
+  <div class="section-heading">
+    <h2>Esperando respuesta</h2>
+    <span class="count-badge">{{ groups.awaiting_reply|length }}</span>
+  </div>
+  {% if groups.awaiting_reply %}
+    <div class="reminder-list">
+      {% for lead in groups.awaiting_reply %}
+        <article class="reminder-card">
+          <div class="reminder-main">
+            <div class="reminder-buyer">{{ lead.contact_name or 'Comprador' }}</div>
+            <div class="reminder-listing">{{ lead.product_title or lead.listing_title or 'Producto no reconocido' }}</div>
+            <div class="reminder-quote">{{ lead.last_outgoing_text or '' }}</div>
+          </div>
+          <div class="reminder-meta">
+            <span>Último envío: {{ lead.last_outgoing_at|friendly_time }}</span>
+            <span>Recordatorio programado: {{ lead.reminder_due_at|friendly_time }}</span>
+            <a href="https://www.facebook.com{{ lead.href }}" target="_blank" rel="noopener">Abrir chat</a>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="reminder-empty">No hay leads esperando respuesta.</p>
+  {% endif %}
+</section>
+
+<section class="reminder-group">
+  <div class="section-heading">
+    <h2>Recordatorio enviado</h2>
+    <span class="count-badge">{{ groups.reminder_sent|length }}</span>
+  </div>
+  {% if groups.reminder_sent %}
+    <div class="reminder-list">
+      {% for lead in groups.reminder_sent %}
+        <article class="reminder-card">
+          <div class="reminder-main">
+            <div class="reminder-buyer">{{ lead.contact_name or 'Comprador' }}</div>
+            <div class="reminder-listing">{{ lead.product_title or lead.listing_title or 'Producto no reconocido' }}</div>
+            <div class="reminder-quote">{{ lead.last_outgoing_text or '' }}</div>
+          </div>
+          <div class="reminder-meta">
+            <span>Recordatorio enviado: {{ lead.reminder_sent_at|friendly_time }}</span>
+            <span>Se descartará: {{ lead.discard_at|friendly_time }}</span>
+            <a href="https://www.facebook.com{{ lead.href }}" target="_blank" rel="noopener">Abrir chat</a>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="reminder-empty">Todavía no se ha enviado ningún recordatorio.</p>
+  {% endif %}
+</section>
+
+<section class="reminder-group">
+  <div class="section-heading">
+    <h2>Descartados</h2>
+    <span class="count-badge">{{ groups.discarded|length }}</span>
+  </div>
+  {% if groups.discarded %}
+    <div class="reminder-list">
+      {% for lead in groups.discarded %}
+        <article class="reminder-card">
+          <div class="reminder-main">
+            <div class="reminder-buyer">{{ lead.contact_name or 'Comprador' }}</div>
+            <div class="reminder-listing">{{ lead.product_title or lead.listing_title or 'Producto no reconocido' }}</div>
+            <div class="reminder-quote">{{ lead.last_outgoing_text or '' }}</div>
+          </div>
+          <div class="reminder-meta">
+            <span>Recordatorio: {{ lead.reminder_sent_at|friendly_time }}</span>
+            <span>Descartado: {{ lead.updated_at|friendly_time }}</span>
+            <a href="https://www.facebook.com{{ lead.href }}" target="_blank" rel="noopener">Abrir chat</a>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="reminder-empty">No hay leads descartados por falta de respuesta.</p>
+  {% endif %}
+</section>
+{% endblock %}

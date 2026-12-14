@@ -31,6 +31,24 @@ CONVERSATION_GAP_SECONDS = 4.0
 THREAD_RETRY_COOLDOWN = 300.0
 QUICK_SCAN_INTERVAL = 4.0
 DEEP_SCAN_INTERVAL = 6 * 60 * 60
+SCAN_MAX_AGE_DAYS = 3
+
+# Envíos automáticos
+OUTBOUND_GAP_MIN_SECONDS = 30.0
+OUTBOUND_GAP_MAX_SECONDS = 60.0
+MEDIA_TO_TEXT_DELAY_SECONDS = 10.0
+
+# Recordatorios
+REMINDER_MIN_DAYS = 2
+REMINDER_MAX_DAYS = 3
+REMINDER_DISCARD_DAYS = 2
+DEFAULT_REMINDER_MESSAGE = (
+    "Si tienes dudas estoy atento. De estar interesad@ y deseas pautar una entrega, "
+    "me compartes tu whatsapp. ¡Feliz dia!"
+)
+DEFAULT_PHONE_REQUEST_REPLY = (
+    "Solo tomamos pedidos mediante WhatsApp. ¿Me compartes tu número?"
+)
 
 # Límites de archivos
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}

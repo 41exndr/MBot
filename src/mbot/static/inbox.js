@@ -9,7 +9,8 @@
   const template = document.getElementById("draft-template");
   const statusPill = document.getElementById("worker-status");
   const statusText = document.getElementById("worker-status-text");
-  const pauseButton = document.getElementById("pause-button");
+  const scanButton = document.getElementById("scan-button");
+  const inactiveBanner = document.getElementById("inactive-banner");
   const notifyButton = document.getElementById("notify-button");
 
   if (!pendingList || !template || !statusPill) return;
@@ -31,6 +32,9 @@
     sending: "status-working",
     starting: "status-idle",
     connecting: "status-idle",
+    inactive: "status-idle",
+    standby: "status-idle",
+    waiting: "status-working",
     needs_login: "status-warn",
     checkpoint: "status-warn",
     needs_pin: "status-warn",
@@ -51,7 +55,7 @@
     cards: new Map(),
     knownIds: null,
     lastStatus: null,
-    pauseBusy: false,
+    scanBusy: false,
     pollBusy: false,
     pollQueued: false,
     historySignature: null,
@@ -150,8 +154,7 @@
     if (!worker) return { label: "Sin estado", className: "status-idle" };
     const base = worker.message || "Esperando…";
     const className = WORKER_CLASSES[worker.state] || "status-idle";
-    const label = worker.paused ? `Pausado · ${base}` : base;
-    return { label, className };
+    return { label: base, className };
   }
 
   function showBanner(message) {
@@ -183,20 +186,6 @@
     });
   }
 
-  function fallbackAvailableMessage(product) {
-    const usd = formatNumber(product && product.price_usd);
-    const bcv = formatNumber(product && product.price_bcv_usd);
-    let extra = "";
-    if (usd && bcv) {
-      extra = ` Precio: $${usd} // $${bcv} en bolívares.`;
-    } else if (usd) {
-      extra = ` Precio: $${usd}.`;
-    } else if (bcv) {
-      extra = ` Precio: $${bcv} en bolívares.`;
-    }
-    return `¡Hola {nombre}! Sí, {titulo} está disponible.${extra}`;
-  }
-
   function suggestedFor(product, buyerName) {
     if (!product) return "";
     if (product.status === "sold") {
@@ -205,9 +194,31 @@
         "Hola {nombre}, gracias por tu mensaje. Ese producto ya está vendido.";
       return renderTemplate(soldTemplate, product, buyerName).trim();
     }
-    const templateText =
-      (product.preferred_message || "").trim() || fallbackAvailableMessage(product);
+    const templateText = (product.preferred_message || "").trim();
+    if (!templateText) return "";
     return renderTemplate(templateText, product, buyerName).trim();
+  }
+
+  function numericTokens(text) {
+    const cleaned = String(text || "").replace(/(\d+)\s*(?:en|in)\s*1\b/gi, "$1");
+    const tokens = new Set();
+    for (const match of cleaned.matchAll(/\d+/g)) {
+      tokens.add(String(Number(match[0])));
+    }
+    return tokens;
+  }
+
+  function numericConflict(listingTitle, product) {
+    if (!product) return false;
+    const listingNumbers = numericTokens(listingTitle);
+    const productNumbers = numericTokens(
+      `${product.title || ""} ${product.keywords || ""}`
+    );
+    if (!listingNumbers.size || !productNumbers.size) return false;
+    for (const number of listingNumbers) {
+      if (productNumbers.has(number)) return false;
+    }
+    return true;
   }
 
   function productById(id) {
@@ -307,17 +318,26 @@
       elements.productStatus.textContent = "Producto no disponible";
     }
 
+    const warnings = [];
     if (product && product.status === "sold") {
-      elements.warning.textContent =
-        "Este producto está marcado como vendido: se sugiere avisar al comprador.";
-      elements.warning.hidden = false;
-    } else {
-      elements.warning.textContent = "";
-      elements.warning.hidden = true;
+      warnings.push(
+        "Este producto está marcado como vendido: se sugiere avisar al comprador."
+      );
     }
+    if (numericConflict(st.draft.listing_title, product)) {
+      warnings.push(
+        "Los números del título del chat y del producto seleccionado no coinciden. " +
+          "Revisa si es la variante correcta antes de enviar."
+      );
+    }
+    elements.warning.textContent = warnings.join(" ");
+    elements.warning.hidden = warnings.length === 0;
 
     if (elements.useTemplateButton) {
-      elements.useTemplateButton.hidden = !product;
+      const suggestion = suggestedFor(product, st.draft.buyer_name);
+      elements.useTemplateButton.hidden = !suggestion;
+      elements.useTemplateButton.textContent =
+        product && product.status === "sold" ? "Usar mensaje de vendido" : "Usar mensaje inicial";
     }
   }
 
@@ -355,6 +375,23 @@
       row.appendChild(createElement("div", "log-text", prettyText(message.text) || "…"));
       log.appendChild(row);
     });
+  }
+
+  function updateWhatsApp(card, draft) {
+    const container = card.querySelector(".draft-whatsapp");
+    const link = card.querySelector(".whatsapp-link");
+    const number = card.querySelector(".whatsapp-number");
+    if (!container || !link) return;
+    if (!draft.phone) {
+      container.hidden = true;
+      link.removeAttribute("href");
+      if (number) number.textContent = "";
+      return;
+    }
+    container.hidden = false;
+    link.href =
+      draft.whatsapp_url || `https://wa.me/${encodeURIComponent(draft.phone)}`;
+    if (number) number.textContent = draft.phone_display || draft.phone;
   }
 
   function createCard(draft) {
@@ -405,6 +442,7 @@
     );
 
     buildConversation(card, draft);
+    updateWhatsApp(card, draft);
 
     const st = {
       card,
@@ -412,7 +450,6 @@
       draft,
       busy: false,
       localError: null,
-      lastSuggested: draft.reply_text || "",
       selectedProductId: draft.product_id ? Number(draft.product_id) : null,
     };
     state.cards.set(Number(draft.id), st);
@@ -485,18 +522,12 @@
     const select = st.elements.productSelect;
     const newId = select.value ? Number(select.value) : null;
     const product = productById(newId);
-    const previousSuggested = (st.lastSuggested || "").trim();
-    const currentText = st.elements.reply.value.trim();
-    const wasUnchanged = currentText === "" || currentText === previousSuggested;
-    const newSuggestion = suggestedFor(product, st.draft.buyer_name);
-
-    if (wasUnchanged) {
-      st.elements.reply.value = newSuggestion;
-    }
-    st.lastSuggested = newSuggestion;
     st.selectedProductId = newId;
     st.localError = null;
-    updateMediaSection(st.card, product, mediaDefaults(product));
+    // Cambiar de producto no reescribe la respuesta que el vendedor ya escribió.
+    // Las imágenes del producto nuevo empiezan sin seleccionar; el botón
+    // "Usar mensaje inicial" sí marca las imágenes y escribe el texto configurado.
+    updateMediaSection(st.card, product, []);
     updateProductDisplay(st);
     applyDraftState(st);
   }
@@ -505,8 +536,13 @@
     if (st.busy || st.draft.status !== "pending") return;
     const product = productById(st.elements.productSelect.value);
     const suggestion = suggestedFor(product, st.draft.buyer_name);
+    if (!suggestion) return;
     st.elements.reply.value = suggestion;
-    st.lastSuggested = suggestion;
+    updateMediaSection(
+      st.card,
+      product,
+      product && product.status !== "sold" ? mediaDefaults(product) : []
+    );
     st.localError = null;
     applyDraftState(st);
     st.elements.reply.focus();
@@ -665,13 +701,21 @@
     statusPill.title = label;
     if (statusText) statusText.textContent = label;
 
-    if (!pauseButton) return;
-    if (!worker || worker.state === "disabled") {
-      pauseButton.disabled = true;
-      pauseButton.textContent = "Sin worker";
-    } else {
-      pauseButton.disabled = state.pauseBusy;
-      pauseButton.textContent = worker.paused ? "Reanudar escaneo" : "Pausar escaneo";
+    if (scanButton) {
+      if (!worker || worker.state === "disabled") {
+        scanButton.disabled = true;
+        scanButton.textContent = "Sin worker";
+      } else {
+        const scanning = Boolean(worker.active && worker.scanning);
+        scanButton.disabled = state.scanBusy;
+        scanButton.textContent = scanning ? "Pausar escaneo" : "Escanear";
+        scanButton.classList.toggle("btn-secondary", scanning);
+        scanButton.classList.toggle("btn-primary", !scanning);
+      }
+    }
+    if (inactiveBanner) {
+      inactiveBanner.hidden =
+        !worker || worker.state === "disabled" || Boolean(worker.scanning);
     }
   }
 
@@ -818,23 +862,24 @@
     updateButton();
   }
 
-  async function handlePause() {
-    if (!state.lastStatus || state.lastStatus.state === "disabled") return;
-    if (state.pauseBusy) return;
-    state.pauseBusy = true;
-    if (pauseButton) pauseButton.disabled = true;
+  async function handleScanToggle() {
+    const worker = state.lastStatus;
+    if (!worker || worker.state === "disabled") return;
+    if (state.scanBusy) return;
+    state.scanBusy = true;
+    if (scanButton) scanButton.disabled = true;
     try {
-      const wantPaused = !state.lastStatus.paused;
-      const data = await postJSON("/api/worker/pause", { paused: wantPaused });
+      const wantEnabled = !(worker.active && worker.scanning);
+      const data = await postJSON("/api/worker/scan", { enabled: wantEnabled });
       if (data.status) updateStatus(data.status);
       schedulePoll(100);
     } catch (error) {
       showBanner((error && error.message) || OFFLINE_DEFAULT);
       schedulePoll(1500);
     } finally {
-      state.pauseBusy = false;
+      state.scanBusy = false;
       if (state.lastStatus) updateStatus(state.lastStatus);
-      else if (pauseButton) pauseButton.disabled = false;
+      else if (scanButton) scanButton.disabled = false;
     }
   }
 
@@ -842,7 +887,7 @@
   // Arranque
   // ------------------------------------------------------------------
 
-  pauseButton && pauseButton.addEventListener("click", handlePause);
+  scanButton && scanButton.addEventListener("click", handleScanToggle);
   setupNotifications();
 
   (async function init() {

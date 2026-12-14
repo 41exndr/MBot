@@ -7,8 +7,8 @@
   <div>
     <h1>Productos</h1>
     <p class="muted">
-      Aquí defines el título, los precios, el mensaje preferido y las imágenes o videos que MBot
-      usará para sugerir respuestas en cada chat.
+      Aquí defines el título, los precios, el mensaje inicial y las imágenes o videos para cada
+      producto. El envío automático se activa producto por producto.
     </p>
   </div>
   <a class="btn btn-primary" href="{{ url_for('product_form') }}">+ Nuevo producto</a>
@@ -43,7 +43,14 @@
         <div class="product-body">
           <div class="product-head">
             <h2 title="{{ product.title }}">{{ product.title }}</h2>
-            <span class="badge badge-{{ product.status }}">{{ product.status_label }}</span>
+            <div class="product-badges">
+              <span class="badge badge-{{ product.status }}">{{ product.status_label }}</span>
+              {% if product.auto_initial_enabled %}
+                <span class="badge badge-auto">Inicial automático</span>
+              {% else %}
+                <span class="badge badge-manual">Inicial manual</span>
+              {% endif %}
+            </div>
           </div>
 
           <div class="prices">
@@ -62,9 +69,10 @@
           {% endif %}
 
           {% if product.preferred_message %}
+            <div class="message-label">Mensaje inicial</div>
             <p class="message-preview">{{ product.preferred_message }}</p>
           {% else %}
-            <p class="message-preview muted">Sin mensaje preferido; se usará un saludo básico.</p>
+            <p class="message-preview muted">Sin mensaje inicial configurado.</p>
           {% endif %}
 
           <div class="product-actions">

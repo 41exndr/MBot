@@ -8,6 +8,7 @@ data/mbot.db
 data/mbot.db-*
 data/media/
 data/mbot.log*
+data/backups/
 data/debug_*
 data/diag_*
 data/test_*

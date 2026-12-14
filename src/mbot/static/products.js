@@ -11,7 +11,7 @@
     });
   });
 
-  // Insertar variables en el mensaje preferido.
+  // Insertar variables en el mensaje inicial.
   document.querySelectorAll(".variable-buttons .chip-button").forEach((button) => {
     button.addEventListener("click", () => {
       const field = button.closest(".field");

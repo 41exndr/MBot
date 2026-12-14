@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS products (
     preferred_message TEXT NOT NULL DEFAULT '',
     sold_message TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'available',
+    auto_initial_enabled INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -54,6 +55,15 @@ CREATE TABLE IF NOT EXISTS conversations (
     last_incoming_text TEXT NOT NULL DEFAULT '',
     last_incoming_fingerprint TEXT NOT NULL DEFAULT '',
     last_seen_at TEXT,
+    initial_sent_at TEXT,
+    last_outgoing_at TEXT,
+    last_outgoing_text TEXT,
+    last_incoming_at TEXT,
+    phone TEXT,
+    lead_status TEXT NOT NULL DEFAULT 'unknown',
+    reminder_due_at TEXT,
+    reminder_sent_at TEXT,
+    discard_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
@@ -68,6 +78,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     product_id INTEGER,
     last_incoming_text TEXT NOT NULL DEFAULT '',
     last_incoming_fingerprint TEXT NOT NULL DEFAULT '',
+    phone TEXT,
     messages_json TEXT NOT NULL DEFAULT '[]',
     reply_text TEXT NOT NULL DEFAULT '',
     media_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -129,6 +140,8 @@ def init_db() -> None:
     with get_conn() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _migrate_schema(conn)
+        _seed_default_meta(conn)
 
         seeded = conn.execute(
             "SELECT value FROM meta WHERE key = 'catalog_seeded'"
@@ -156,6 +169,123 @@ def init_db() -> None:
             """,
             (now_iso(),),
         )
+        _backfill_lead_data(conn)
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Agrega columnas nuevas a bases de datos creadas por versiones anteriores."""
+
+    def columns(table: str) -> set[str]:
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    product_columns = columns("products")
+    if "auto_initial_enabled" not in product_columns:
+        conn.execute(
+            "ALTER TABLE products ADD COLUMN auto_initial_enabled INTEGER NOT NULL DEFAULT 0"
+        )
+
+    conversation_columns = columns("conversations")
+    for name, ddl in (
+        ("initial_sent_at", "TEXT"),
+        ("last_outgoing_at", "TEXT"),
+        ("last_outgoing_text", "TEXT"),
+        ("last_incoming_at", "TEXT"),
+        ("phone", "TEXT"),
+        ("lead_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("reminder_due_at", "TEXT"),
+        ("reminder_sent_at", "TEXT"),
+        ("discard_at", "TEXT"),
+    ):
+        if name not in conversation_columns:
+            conn.execute(f"ALTER TABLE conversations ADD COLUMN {name} {ddl}")
+
+    draft_columns = columns("drafts")
+    if "phone" not in draft_columns:
+        conn.execute("ALTER TABLE drafts ADD COLUMN phone TEXT")
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_lead ON conversations(lead_status)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_reminder ON conversations(reminder_due_at)"
+    )
+
+
+def _seed_default_meta(conn: sqlite3.Connection) -> None:
+    defaults = {
+        "reminder_message": config.DEFAULT_REMINDER_MESSAGE,
+        "phone_request_reply": config.DEFAULT_PHONE_REQUEST_REPLY,
+    }
+    for key, value in defaults.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (key, value)
+        )
+
+
+def _backfill_lead_data(conn: sqlite3.Connection) -> None:
+    """Completa datos derivados (teléfono y estado) en bases de datos anteriores."""
+    from . import phones
+
+    conn.execute(
+        """
+        UPDATE conversations
+           SET lead_status = 'manual'
+         WHERE lead_status = 'unknown'
+           AND id IN (
+               SELECT conversation_id FROM drafts
+                WHERE status IN ('pending', 'queued', 'sending')
+           )
+        """
+    )
+
+    # Teléfonos guardados en el último mensaje entrante de cada borrador.
+    draft_rows = conn.execute(
+        "SELECT id, conversation_id, last_incoming_text, messages_json, phone FROM drafts"
+    ).fetchall()
+    for row in draft_rows:
+        if row["phone"]:
+            continue
+        phone = phones.extract_phone(row["last_incoming_text"])
+        if not phone:
+            try:
+                messages = json.loads(row["messages_json"] or "[]")
+            except (TypeError, ValueError):
+                messages = []
+            for message in reversed(messages if isinstance(messages, list) else []):
+                if message.get("outgoing"):
+                    continue
+                phone = phones.extract_phone(message.get("text"))
+                if phone:
+                    break
+        if phone:
+            conn.execute(
+                "UPDATE drafts SET phone = ? WHERE id = ? AND phone IS NULL",
+                (phone, row["id"]),
+            )
+
+    # Teléfonos guardados en la conversación (o recuperados de sus borradores).
+    conversation_rows = conn.execute(
+        "SELECT id, last_incoming_text, phone FROM conversations"
+    ).fetchall()
+    for row in conversation_rows:
+        if row["phone"]:
+            continue
+        phone = phones.extract_phone(row["last_incoming_text"])
+        if not phone:
+            draft_phone = conn.execute(
+                """
+                SELECT phone FROM drafts
+                 WHERE conversation_id = ? AND phone IS NOT NULL AND phone != ''
+                 ORDER BY id DESC LIMIT 1
+                """,
+                (row["id"],),
+            ).fetchone()
+            phone = draft_phone["phone"] if draft_phone else None
+        if phone:
+            conn.execute(
+                "UPDATE conversations SET phone = ? WHERE id = ? AND phone IS NULL",
+                (phone, row["id"]),
+            )
 
 
 def _import_legacy_catalog(conn: sqlite3.Connection) -> int:
@@ -253,6 +383,7 @@ def create_product(
     preferred_message: str,
     sold_message: str,
     status: str,
+    auto_initial_enabled: bool = True,
 ) -> int:
     now = now_iso()
     with get_conn() as conn:
@@ -260,8 +391,8 @@ def create_product(
             """
             INSERT INTO products
                 (title, price_usd, price_bcv_usd, keywords, preferred_message,
-                 sold_message, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 sold_message, status, auto_initial_enabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -271,6 +402,7 @@ def create_product(
                 preferred_message,
                 sold_message,
                 _validate_status(status),
+                1 if auto_initial_enabled else 0,
                 now,
                 now,
             ),
@@ -288,13 +420,15 @@ def update_product(
     preferred_message: str,
     sold_message: str,
     status: str,
+    auto_initial_enabled: bool = True,
 ) -> bool:
     with get_conn() as conn:
         cur = conn.execute(
             """
             UPDATE products
                SET title = ?, price_usd = ?, price_bcv_usd = ?, keywords = ?,
-                   preferred_message = ?, sold_message = ?, status = ?, updated_at = ?
+                   preferred_message = ?, sold_message = ?, status = ?,
+                   auto_initial_enabled = ?, updated_at = ?
              WHERE id = ?
             """,
             (
@@ -305,6 +439,7 @@ def update_product(
                 preferred_message,
                 sold_message,
                 _validate_status(status),
+                1 if auto_initial_enabled else 0,
                 now_iso(),
                 product_id,
             ),
@@ -489,6 +624,8 @@ def create_draft_for_incoming(
     messages: list[dict[str, Any]],
     reply_text: str,
     media_ids: Sequence[int],
+    phone: str | None = None,
+    error: str | None = None,
 ) -> int:
     """Crea el borrador y actualiza la conversación en una sola transacción."""
     now = now_iso()
@@ -511,9 +648,9 @@ def create_draft_for_incoming(
             """
             INSERT INTO drafts
                 (conversation_id, href, buyer_name, listing_title, product_id,
-                 last_incoming_text, last_incoming_fingerprint, messages_json,
-                 reply_text, media_ids_json, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                 last_incoming_text, last_incoming_fingerprint, phone, messages_json,
+                 reply_text, media_ids_json, status, error, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
             """,
             (
                 conversation_id,
@@ -523,9 +660,11 @@ def create_draft_for_incoming(
                 product_id,
                 last_incoming_text,
                 fingerprint,
+                phone,
                 messages_json,
                 reply_text,
                 media_json,
+                error,
                 now,
                 now,
             ),
@@ -536,7 +675,9 @@ def create_draft_for_incoming(
             UPDATE conversations
                SET last_incoming_text = ?, last_incoming_fingerprint = ?,
                    product_id = COALESCE(?, product_id), last_seen_at = ?,
-                   updated_at = ?
+                   last_incoming_at = ?, phone = COALESCE(?, phone),
+                   lead_status = 'manual', reminder_due_at = NULL,
+                   reminder_sent_at = NULL, discard_at = NULL, updated_at = ?
              WHERE id = ?
             """,
             (
@@ -544,6 +685,8 @@ def create_draft_for_incoming(
                 fingerprint,
                 product_id,
                 now,
+                now,
+                phone,
                 now,
                 conversation_id,
             ),
@@ -557,6 +700,189 @@ def mark_conversation_seen(conversation_id: int) -> None:
             "UPDATE conversations SET last_seen_at = ?, updated_at = ? WHERE id = ?",
             (now_iso(), now_iso(), conversation_id),
         )
+
+
+def record_auto_initial_sent(
+    *,
+    conversation_id: int,
+    fingerprint: str,
+    last_incoming_text: str,
+    product_id: int | None,
+    last_outgoing_text: str,
+    reminder_due_at: str | None,
+    sent_at: str | None = None,
+) -> None:
+    """Registra un mensaje inicial automático y reemplaza borradores viejos."""
+    now = sent_at or now_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE drafts
+               SET status = 'superseded',
+                   error = 'Reemplazado por el mensaje inicial automático.',
+                   updated_at = ?
+             WHERE conversation_id = ? AND status = 'pending'
+            """,
+            (now, conversation_id),
+        )
+        conn.execute(
+            """
+            UPDATE conversations
+               SET last_incoming_text = ?, last_incoming_fingerprint = ?,
+                   last_seen_at = ?, last_incoming_at = ?,
+                   product_id = COALESCE(?, product_id),
+                   initial_sent_at = COALESCE(initial_sent_at, ?),
+                   last_outgoing_at = ?, last_outgoing_text = ?,
+                   lead_status = 'awaiting_reply',
+                   reminder_due_at = ?, reminder_sent_at = NULL,
+                   discard_at = NULL, updated_at = ?
+             WHERE id = ?
+            """,
+            (
+                last_incoming_text,
+                fingerprint,
+                now,
+                now,
+                product_id,
+                now,
+                now,
+                last_outgoing_text,
+                reminder_due_at,
+                now,
+                conversation_id,
+            ),
+        )
+
+
+def due_reminder_conversations(
+    *, now: str | None = None, limit: int = 1
+) -> list[dict[str, Any]]:
+    current = now or now_iso()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.*, p.title AS product_title
+              FROM conversations c
+              LEFT JOIN products p ON p.id = c.product_id
+             WHERE c.lead_status = 'awaiting_reply'
+               AND c.reminder_due_at IS NOT NULL
+               AND c.reminder_due_at <= ?
+               AND c.reminder_sent_at IS NULL
+               AND (c.phone IS NULL OR c.phone = '')
+               AND NOT EXISTS (
+                   SELECT 1 FROM drafts d
+                    WHERE d.conversation_id = c.id
+                      AND d.status IN ('pending', 'queued', 'sending')
+               )
+             ORDER BY c.reminder_due_at ASC, c.id ASC
+             LIMIT ?
+            """,
+            (current, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_reminder_sent(
+    conversation_id: int,
+    *,
+    text: str,
+    sent_at: str | None = None,
+    discard_at: str,
+) -> None:
+    now = sent_at or now_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE conversations
+               SET lead_status = 'reminder_sent',
+                   last_outgoing_at = ?, last_outgoing_text = ?,
+                   reminder_sent_at = ?, reminder_due_at = NULL,
+                   discard_at = ?, updated_at = ?
+             WHERE id = ?
+            """,
+            (now, text, now, discard_at, now, conversation_id),
+        )
+
+
+def reschedule_reminder(conversation_id: int, *, due_at: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE conversations
+               SET reminder_due_at = ?, updated_at = ?
+             WHERE id = ? AND lead_status = 'awaiting_reply'
+            """,
+            (due_at, now_iso(), conversation_id),
+        )
+
+
+def discard_overdue_reminders(*, now: str | None = None) -> int:
+    current = now or now_iso()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE conversations
+               SET lead_status = 'discarded', updated_at = ?
+             WHERE lead_status = 'reminder_sent'
+               AND discard_at IS NOT NULL
+               AND discard_at <= ?
+               AND (phone IS NULL OR phone = '')
+               AND NOT EXISTS (
+                   SELECT 1 FROM drafts d
+                    WHERE d.conversation_id = conversations.id
+                      AND d.status IN ('pending', 'queued', 'sending')
+               )
+            """,
+            (current, current),
+        )
+        return int(cur.rowcount or 0)
+
+
+def list_reminder_leads(*, discarded_limit: int = 60) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        awaiting = conn.execute(
+            """
+            SELECT c.*, p.title AS product_title
+              FROM conversations c
+              LEFT JOIN products p ON p.id = c.product_id
+             WHERE c.lead_status = 'awaiting_reply'
+               AND (c.phone IS NULL OR c.phone = '')
+               AND c.reminder_due_at IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM drafts d
+                    WHERE d.conversation_id = c.id
+                      AND d.status IN ('pending', 'queued', 'sending')
+               )
+             ORDER BY c.reminder_due_at ASC, c.id ASC
+            """
+        ).fetchall()
+        reminded = conn.execute(
+            """
+            SELECT c.*, p.title AS product_title
+              FROM conversations c
+              LEFT JOIN products p ON p.id = c.product_id
+             WHERE c.lead_status = 'reminder_sent'
+               AND (c.phone IS NULL OR c.phone = '')
+               AND NOT EXISTS (
+                   SELECT 1 FROM drafts d
+                    WHERE d.conversation_id = c.id
+                      AND d.status IN ('pending', 'queued', 'sending')
+               )
+             ORDER BY c.reminder_sent_at DESC, c.id DESC
+            """
+        ).fetchall()
+        discarded = conn.execute(
+            """
+            SELECT c.*, p.title AS product_title
+              FROM conversations c
+              LEFT JOIN products p ON p.id = c.product_id
+             WHERE c.lead_status = 'discarded'
+             ORDER BY c.updated_at DESC, c.id DESC
+             LIMIT ?
+            """,
+            (max(0, int(discarded_limit)),),
+        ).fetchall()
+    return [dict(row) for row in awaiting + reminded + discarded]
 
 
 def get_draft(draft_id: int) -> dict[str, Any] | None:
@@ -660,9 +986,21 @@ def claim_next_queued_draft() -> dict[str, Any] | None:
         return dict(row)
 
 
-def mark_draft_sent(draft_id: int, warning: str | None = None) -> None:
-    now = now_iso()
+def mark_draft_sent(
+    draft_id: int,
+    warning: str | None = None,
+    *,
+    outbound_text: str | None = None,
+    outbound_at: str | None = None,
+    reminder_due_at: str | None = None,
+) -> None:
+    """Marca el borrador como enviado y, si se indica, actualiza el lead."""
+    now = outbound_at or now_iso()
     with get_conn() as conn:
+        row = conn.execute(
+            "SELECT conversation_id, product_id, phone FROM drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
         conn.execute(
             """
             UPDATE drafts
@@ -671,6 +1009,28 @@ def mark_draft_sent(draft_id: int, warning: str | None = None) -> None:
             """,
             (now, warning, now, draft_id),
         )
+        if row and outbound_at:
+            conn.execute(
+                """
+                UPDATE conversations
+                   SET last_outgoing_at = ?, last_outgoing_text = ?,
+                       product_id = COALESCE(?, product_id),
+                       phone = COALESCE(phone, ?),
+                       lead_status = 'awaiting_reply',
+                       reminder_due_at = ?, reminder_sent_at = NULL,
+                       discard_at = NULL, updated_at = ?
+                 WHERE id = ?
+                """,
+                (
+                    now,
+                    outbound_text or "",
+                    row["product_id"],
+                    row["phone"],
+                    reminder_due_at,
+                    now,
+                    row["conversation_id"],
+                ),
+            )
 
 
 def mark_draft_pending_error(draft_id: int, error: str) -> None:
