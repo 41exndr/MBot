@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block title %}Productos · MBot{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Productos</h1>
+    <p class="muted">
+      Aquí defines el título, los precios, el mensaje preferido y las imágenes o videos que MBot
+      usará para sugerir respuestas en cada chat.
+    </p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('product_form') }}">+ Nuevo producto</a>
+</div>
+
+{% if products %}
+  <div class="product-grid">
+    {% for product in products %}
+      <article class="product-card">
+        <div class="product-cover">
+          {% if product.media %}
+            {% set first = product.media[0] %}
+            {% if first.kind == 'image' %}
+              <img src="{{ first.url }}" alt="{{ product.title }}" loading="lazy">
+            {% else %}
+              <div class="video-cover">
+                <span class="play-mark" aria-hidden="true">▶</span>
+                <span>Video</span>
+              </div>
+            {% endif %}
+            {% if product.media|length > 1 %}
+              <span class="media-count">{{ product.media|length }} archivos</span>
+            {% endif %}
+          {% else %}
+            <div class="no-cover">
+              <span aria-hidden="true">🖼</span>
+              <span>Sin imagen</span>
+            </div>
+          {% endif %}
+        </div>
+
+        <div class="product-body">
+          <div class="product-head">
+            <h2 title="{{ product.title }}">{{ product.title }}</h2>
+            <span class="badge badge-{{ product.status }}">{{ product.status_label }}</span>
+          </div>
+
+          <div class="prices">
+            {% if product.price_usd is not none %}
+              <span class="price">${{ product.price_usd|money }} <small>USD</small></span>
+            {% endif %}
+            {% if product.price_bcv_usd is not none %}
+              <span class="price price-alt">Bs {{ product.price_bcv_usd|money }}</span>
+            {% endif %}
+          </div>
+
+          {% if product.keywords %}
+            <p class="keywords"><span class="label-inline">Claves:</span> {{ product.keywords }}</p>
+          {% else %}
+            <p class="keywords muted">Sin palabras clave</p>
+          {% endif %}
+
+          {% if product.preferred_message %}
+            <p class="message-preview">{{ product.preferred_message }}</p>
+          {% else %}
+            <p class="message-preview muted">Sin mensaje preferido; se usará un saludo básico.</p>
+          {% endif %}
+
+          <div class="product-actions">
+            <a class="btn btn-secondary" href="{{ url_for('product_form', product_id=product.id) }}">Editar</a>
+            <form method="post" action="{{ url_for('product_delete', product_id=product.id) }}" class="js-delete-product" data-title="{{ product.title }}">
+              <button class="btn btn-ghost danger" type="submit">Eliminar</button>
+            </form>
+          </div>
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="empty-state">
+    <div class="empty-icon" aria-hidden="true">📦</div>
+    <h3>Tu catálogo está vacío</h3>
+    <p>Crea un producto con su título, precio, mensaje preferido y una imagen o video para empezar.</p>
+    <a class="btn btn-primary" href="{{ url_for('product_form') }}">Crear el primer producto</a>
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='products.js') }}"></script>
+{% endblock %}

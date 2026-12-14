@@ -4,3 +4,12 @@ __pycache__/
 geckodriver.exe
 data/replied_state.json
 *.pyc
+data/mbot.db
+data/mbot.db-*
+data/media/
+data/mbot.log*
+data/debug_*
+data/diag_*
+data/test_*
+data/ui_test_*
+.env

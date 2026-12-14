@@ -7,7 +7,7 @@
 set -euo pipefail
 
 MARIONETTE_PORT="${MARIONETTE_PORT:-2828}"
-PROFILE_DIR="${PROFILE_DIR:-$HOME/.firefox-marionette-profile}"
+PROFILE_DIR="${PROFILE_DIR:-$HOME/firefox-marionette-profile}"
 FIREFOX_EXE="${FIREFOX_EXE:-}"
 
 # Localizar Firefox
@@ -43,5 +43,4 @@ nohup "$FIREFOX_EXE" \
     >/dev/null 2>&1 &
 
 echo "[OK] Firefox lanzado (pid $!)."
-echo "[SIGUIENTE PASO] Inicia sesión en Facebook, abre Marketplace messenger,"
-echo "                 luego ejecuta: python main.py"
+echo "[SIGUIENTE PASO] Inicia sesión en Facebook y luego ejecuta: python3 src/main.py"

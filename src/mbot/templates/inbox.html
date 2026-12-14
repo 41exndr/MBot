@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+
+{% block title %}Bandeja · MBot{% endblock %}
+
+{% block content %}
+<section class="inbox-head">
+  <div class="inbox-intro">
+    <h1>Bandeja de aprobación</h1>
+    <p class="muted">
+      MBot lee los chats no leídos de tu carpeta Marketplace y prepara una respuesta.
+      Revisa, edita y pulsa <strong>Aprobar y enviar</strong>.
+    </p>
+    <p class="muted small">
+      Abrir un chat para leerlo puede marcarlo como leído en Messenger.
+    </p>
+  </div>
+  <div class="inbox-controls">
+    <div id="worker-status" class="status-pill status-idle" title="Estado del worker">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="worker-status-text">Conectando…</span>
+    </div>
+    <button id="pause-button" class="btn btn-secondary" type="button">Pausar escaneo</button>
+    <button id="notify-button" class="btn btn-ghost" type="button">Activar avisos</button>
+  </div>
+</section>
+
+<div id="offline-banner" class="offline-banner" hidden>
+  No se pudo conectar con el servidor local de MBot. Reintentando…
+</div>
+
+<section class="inbox-section">
+  <div class="section-heading">
+    <h2>Pendientes</h2>
+    <span id="pending-count" class="count-badge">0</span>
+  </div>
+  <div id="pending-list" class="draft-list"></div>
+  <div id="empty-state" class="empty-state" hidden>
+    <div class="empty-icon" aria-hidden="true">✦</div>
+    <h3>Todo al día</h3>
+    <p>Cuando llegue un mensaje nuevo de Marketplace, aparecerá aquí como borrador para que lo revises.</p>
+  </div>
+</section>
+
+<section class="inbox-section">
+  <details class="history">
+    <summary>
+      <span>Historial reciente</span>
+      <span class="summary-hint">Enviados, ignorados y reemplazados</span>
+    </summary>
+    <div id="history-list" class="history-list"></div>
+  </details>
+</section>
+
+<template id="draft-template">
+  <article class="draft-card" data-id="">
+    <div class="draft-top">
+      <div class="avatar" aria-hidden="true">?</div>
+      <div class="draft-identity">
+        <div class="draft-buyer"></div>
+        <div class="draft-listing"></div>
+      </div>
+      <div class="draft-meta">
+        <span class="draft-status status-pending">Pendiente</span>
+        <span class="draft-time"></span>
+      </div>
+    </div>
+
+    <div class="draft-context">
+      <div class="incoming-quote">
+        <span class="quote-label">Último mensaje del comprador</span>
+        <div class="quote-text"></div>
+      </div>
+      <details class="conversation-details">
+        <summary>Ver conversación</summary>
+        <div class="conversation-log"></div>
+      </details>
+    </div>
+
+    <div class="draft-product-row">
+      <span class="draft-field-label">Producto</span>
+      <select class="product-select" aria-label="Producto"></select>
+      <span class="product-status"></span>
+    </div>
+
+    <div class="draft-media" hidden></div>
+
+    <div class="reply-header">
+      <span class="reply-label">Respuesta</span>
+      <div class="reply-tools">
+        <span class="hint">Puedes editarla antes de enviar</span>
+        <button class="link-button use-template-button" type="button" hidden>Usar plantilla</button>
+      </div>
+    </div>
+    <textarea class="reply-text" rows="4" aria-label="Respuesta sugerida"></textarea>
+
+    <div class="draft-error" hidden></div>
+    <div class="draft-warning" hidden></div>
+
+    <div class="draft-actions">
+      <button class="btn btn-primary send-button" type="button">Aprobar y enviar</button>
+      <button class="btn btn-ghost ignore-button" type="button">Ignorar</button>
+    </div>
+  </article>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='inbox.js') }}"></script>
+{% endblock %}

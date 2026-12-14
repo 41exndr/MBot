@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}MBot{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="{{ url_for('inbox') }}">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-copy">
+          <span class="brand-name">MBot</span>
+          <span class="brand-sub">Copiloto de Marketplace</span>
+        </span>
+      </a>
+      <nav class="nav" aria-label="Principal">
+        <a class="nav-link {{ 'active' if active == 'inbox' else '' }}" href="{{ url_for('inbox') }}">Bandeja</a>
+        <a class="nav-link {{ 'active' if active == 'products' else '' }}" href="{{ url_for('products_list') }}">Productos</a>
+      </nav>
+      <span class="local-pill" title="Todo funciona en tu PC. Sin IA, sin cuotas y sin servidores externos.">
+        Local · sin cuotas
+      </span>
+    </header>
+
+    <main class="page">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flashes" role="status">
+            {% for category, message in messages %}
+              <div class="flash flash-{{ category }}">{{ message }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+      MBot {{ app_version }} · Usa tu Firefox con sesión iniciada. Nunca envía nada sin que lo apruebes.
+    </footer>
+  </div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

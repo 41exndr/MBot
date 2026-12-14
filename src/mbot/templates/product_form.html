@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block title %}{{ 'Editar producto' if product_id else 'Nuevo producto' }} · MBot{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ 'Editar producto' if product_id else 'Nuevo producto' }}</h1>
+    <p class="muted">Lo que guardes aquí se usa para reconocer el chat y proponer la respuesta.</p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('products_list') }}">← Volver a productos</a>
+</div>
+
+{% if errors %}
+  <div class="flashes" role="alert">
+    {% for error in errors %}
+      <div class="flash flash-error">{{ error }}</div>
+    {% endfor %}
+  </div>
+{% endif %}
+
+<form class="form-card" method="post" enctype="multipart/form-data"
+      action="{{ url_for('product_form', product_id=product_id) if product_id else url_for('product_form') }}">
+  <div class="form-grid">
+    <div class="field wide">
+      <label for="title">Título del producto <span class="required">*</span></label>
+      <input id="title" name="title" type="text" value="{{ form.title }}" maxlength="300" required
+             placeholder="Ej.: Luces exploradoras 5 en 1">
+      <div class="hint">Es el nombre interno del producto. Se usa en el mensaje con <code>{titulo}</code>.</div>
+    </div>
+
+    <div class="field">
+      <label for="price_usd">Precio en USD</label>
+      <input id="price_usd" name="price_usd" type="text" inputmode="decimal" value="{{ form.price_usd }}"
+             placeholder="Ej.: 20">
+    </div>
+
+    <div class="field">
+      <label for="price_bcv_usd">Precio en bolívares (BCV)</label>
+      <input id="price_bcv_usd" name="price_bcv_usd" type="text" inputmode="decimal" value="{{ form.price_bcv_usd }}"
+             placeholder="Ej.: 25">
+    </div>
+
+    <div class="field">
+      <label for="status">Estado</label>
+      <select id="status" name="status">
+        {% for value, label in product_status_labels.items() %}
+          <option value="{{ value }}" {{ 'selected' if form.status == value else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <div class="hint">Si lo marcas como vendido, se sugiere el “Mensaje si está vendido”.</div>
+    </div>
+
+    <div class="field wide">
+      <label for="keywords">Palabras clave para reconocer la publicación</label>
+      <input id="keywords" name="keywords" type="text" value="{{ form.keywords }}"
+             placeholder="Ej.: luces, exploradoras, faros, 5 en 1">
+      <div class="hint">
+        Sepáralas con comas. MBot las busca en el título de la publicación del chat.
+        Si dos productos comparten palabras, gana el que tenga más coincidencias.
+      </div>
+    </div>
+
+    <div class="field wide">
+      <label for="preferred_message">Mensaje preferido</label>
+      <div class="variable-buttons" aria-label="Insertar variable">
+        <button type="button" class="chip-button" data-variable="{titulo}">{titulo}</button>
+        <button type="button" class="chip-button" data-variable="{precio_usd}">{precio_usd}</button>
+        <button type="button" class="chip-button" data-variable="{precio_bcv_usd}">{precio_bcv_usd}</button>
+        <button type="button" class="chip-button" data-variable="{nombre}">{nombre}</button>
+      </div>
+      <textarea id="preferred_message" name="preferred_message" rows="7"
+                placeholder="¡Hola {nombre}! Sí, {titulo} está disponible. Precio: ${precio_usd}.">{{ form.preferred_message }}</textarea>
+      <div class="hint">
+        Se envía tal cual, pero reemplazando las variables por el producto y el nombre del comprador.
+        Si lo dejas vacío, MBot usará un saludo básico.
+      </div>
+    </div>
+
+    <div class="field wide">
+      <label for="sold_message">Mensaje si está vendido <span class="optional">(opcional)</span></label>
+      <textarea id="sold_message" name="sold_message" rows="3"
+                placeholder="Hola {nombre}, gracias por tu mensaje. Ese producto ya está vendido.">{{ form.sold_message }}</textarea>
+      <div class="hint">Solo se sugiere cuando el estado del producto es “Vendido”.</div>
+    </div>
+
+    <div class="field wide">
+      <label for="media">Imágenes y videos</label>
+      <input id="media" name="media" type="file" accept="image/*,video/*" multiple>
+      <div class="hint">
+        Puedes adjuntar varios. Se guardan solo en este PC. Messenger suele aceptar adjuntos de hasta ~25 MB;
+        si tienes un video más pesado, conviene comprimirlo antes.
+      </div>
+      <div id="file-summary" class="file-summary"></div>
+    </div>
+  </div>
+
+  {% if media %}
+    <section class="existing-media">
+      <h2>Archivos actuales</h2>
+      <p class="hint">Marca “Quitar” los que ya no quieras usar. Los cambios se aplican al guardar.</p>
+      <div class="media-grid">
+        {% for item in media %}
+          <div class="media-item">
+            <label class="media-check">
+              <input type="checkbox" name="remove_media" value="{{ item.id }}"> Quitar
+            </label>
+            <div class="media-preview">
+              {% if item.kind == 'image' %}
+                <img src="{{ item.url }}" alt="{{ item.original_name }}" loading="lazy">
+              {% else %}
+                <video src="{{ item.url }}" controls preload="metadata"></video>
+              {% endif %}
+            </div>
+            <span class="media-name" title="{{ item.original_name }}">{{ item.original_name }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+
+  <div class="form-actions">
+    <button class="btn btn-primary" type="submit">Guardar producto</button>
+    <a class="btn btn-ghost" href="{{ url_for('products_list') }}">Cancelar</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='products.js') }}"></script>
+{% endblock %}
